@@ -1,5 +1,10 @@
 # converse-local
 
+[[https://github.com/gorbenborgen-maker/converse-local/actions/workflows/ci.yml/badge.svg]](https://github.com/gorbenborgen-maker/converse-local/actions/workflows/ci.yml)
+[[https://img.shields.io/pypi/v/converse-local]](https://pypi.org/project/converse-local/)
+[[https://img.shields.io/pypi/pyversions/converse-local]](https://pypi.org/project/converse-local/)
+[[https://img.shields.io/badge/License-Apache_2.0-blue.svg]](https://github.com/gorbenborgen-maker/converse-local/blob/main/LICENSE)
+
 Local AWS Bedrock `Converse`, `ConverseStream`, `ApplyGuardrail`, and `CountTokens` emulator with an Ollama/OpenAI bridge, prompt-cache prefix drift auditor, VCR cassette replayer, and mid-stream fault-injection harness.
 
 Zero cloud credentials. Zero billing. Zero telemetry. Point `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` at `converse-local` and run your existing `boto3`, AWS SDK, or Strands code unchanged.
