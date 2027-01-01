@@ -96,22 +96,28 @@ class TestCassetteAndLiveServer(unittest.TestCase):
                 aws_access_key_id="test",
                 aws_secret_access_key="test",
             )
-            out = client.converse(
-                modelId="us.anthropic.claude-sonnet",
-                messages=[{"role": "user", "content": [{"text": "hello"}]}],
-            )
-            self.assertEqual(
-                out["output"]["message"]["content"][0]["text"], "Live localhost reply"
-            )
+            try:
+                out = client.converse(
+                    modelId="us.anthropic.claude-sonnet",
+                    messages=[{"role": "user", "content": [{"text": "hello"}]}],
+                )
+                self.assertEqual(
+                    out["output"]["message"]["content"][0]["text"], "Live localhost reply"
+                )
 
-            srv.inject_error("throttlingException", after_chunks=1, casing="camel", hits=1)
-            stream_resp = client.converse_stream(
-                modelId="us.anthropic.claude-sonnet",
-                messages=[{"role": "user", "content": [{"text": "hello"}]}],
-            )
-            with self.assertRaises(BotoEventStreamError):
-                for _event in stream_resp["stream"]:
-                    pass
+                srv.inject_error("throttlingException", after_chunks=1, casing="camel", hits=1)
+                stream_resp = client.converse_stream(
+                    modelId="us.anthropic.claude-sonnet",
+                    messages=[{"role": "user", "content": [{"text": "hello"}]}],
+                )
+                try:
+                    with self.assertRaises(BotoEventStreamError):
+                        for _event in stream_resp["stream"]:
+                            pass
+                finally:
+                    stream_resp["stream"].close()
+            finally:
+                client.close()
 
 
 if __name__ == "__main__":
