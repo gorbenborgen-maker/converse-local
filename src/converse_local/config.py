@@ -66,7 +66,7 @@ class ServerConfig:
     """Top-level configuration for converse-local server."""
 
     host: str = "127.0.0.1"
-    port: int = 8787
+    port: int = 8788
     strict_aws: bool = False
     error_casing: ErrorCasing = "camel"
     cassette_dir: Path | None = None
@@ -136,7 +136,7 @@ def load_config(path: str | Path) -> ServerConfig:
 
     strict_aws = _require_bool(raw.get("strict_aws", False), "strict_aws")
 
-    port = _require_int(raw.get("port", 8787), "port")
+    port = _require_int(raw.get("port", 8788), "port")
     if not (0 <= port <= 65535):
         raise ValueError(f"Invalid port {port}; expected 0..65535.")
 

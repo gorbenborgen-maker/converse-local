@@ -110,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="Run the local Bedrock Converse HTTP server.")
     serve.add_argument("--config", type=str, help="Path to converse-local.toml")
     serve.add_argument("--host", type=str, default=None, help="Bind host (default: 127.0.0.1)")
-    serve.add_argument("--port", type=int, default=None, help="Bind port (default: 8787)")
+    serve.add_argument("--port", type=int, default=None, help="Bind port (default: 8788)")
     serve.add_argument(
         "--upstream",
         type=str,

@@ -33,7 +33,7 @@ converse-local serve --upstream http://127.0.0.1:11434/v1 --model qwen3:8b --str
 Then run standard `boto3` or `strands-agents` with zero code changes:
 
 ```bash
-export AWS_ENDPOINT_URL_BEDROCK_RUNTIME=http://127.0.0.1:8787
+export AWS_ENDPOINT_URL_BEDROCK_RUNTIME=http://127.0.0.1:8788
 export AWS_ACCESS_KEY_ID=test
 export AWS_SECRET_ACCESS_KEY=test
 export AWS_DEFAULT_REGION=us-east-1
@@ -106,6 +106,18 @@ converse-local serve --cassette-dir ./cassettes --cassette-mode replay
 - **Streaming & Protocol Fidelity:** Preserves interleaved parallel OpenAI `tool_calls` deltas without premature block flushing, aligns whitespace-only `<think>` tags between sync and stream paths, enforces post-loop dangling `toolUse` checks in `--strict-aws`, validates `toolResult.status`/`content`, and detects cyclic JSON Schemas.
 - **Security & Resource Hardening:** Rejects `NaN`/`Infinity`, deeply nested JSON (`RecursionError`), invalid `Content-Length` headers, embedded credentials/query/link-local (`169.254.169.254`) upstream URLs, and legacy IPv4 loopback bypasses; caps upstream error bodies and SSE line sizes; replaces guardrail truncation with overlapping sliding-window scanning and rejects `{N}` / backreference ReDoS patterns.
 - **Cassettes, Config & Chaos:** Broadens header secret scrubbing (token/secret/key/auth/cookie/session/csrf/password/credential), adds cross-process `fcntl.flock` cassette locking with stale-overwrite protection and `O_NOFOLLOW`, enforces strict TOML config types, and rejects unknown keys in `--inject-error` specs.
+
+## What's New in v0.3.6
+
+- **Non-conflicting Default Port (`8788`):** Changed the default bind port from `8787` to `8788` (including `Dockerfile`, `converse-local.example.toml`, and quickstart examples) so `converse-local` runs cleanly alongside `CallBrace` (`:8787`), `prefixprobe` (`:8790`), and local inference backends (`Ollama :11434`, `llama.cpp :8080`, `vLLM :8000`) with zero port collisions.
+
+## Local-First AI Agent Stack
+
+Part of the local-first AI agent engineering stack by [gorbenborgen-maker](https://github.com/gorbenborgen-maker) (Apache-2.0, zero telemetry):
+[CallBrace](https://github.com/gorbenborgen-maker/callbrace) (`:8787`) ·
+[converse-local](https://github.com/gorbenborgen-maker/converse-local) (`:8788`) ·
+[prefixprobe](https://github.com/gorbenborgen-maker/prefixprobe) (`:8790`) ·
+[ctxhud](https://github.com/gorbenborgen-maker/ctxhud) (live TUI HUD)
 
 ## License & Author
 
