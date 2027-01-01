@@ -1,0 +1,31 @@
+# Example converse-local configuration
+host = "127.0.0.1"
+port = 8787
+strict_aws = true
+error_casing = "camel" # "camel" reproduces real Bedrock mid-stream throttlingException
+
+# Optional cassette recording/replay for zero-cost deterministic CI
+# cassette_dir = "./cassettes"
+# cassette_mode = "replay" # off | record | replay | auto
+
+[guardrail]
+blocked_terms = ["drop table", "internal-secret"]
+block_pii = true
+blocked_message = "Sorry, the model cannot answer this question."
+
+[[routes]]
+model_pattern = "*claude*"
+mode = "bridge"
+upstream_url = "http://127.0.0.1:11434/v1"
+upstream_model = "qwen3:8b"
+
+[[routes]]
+model_pattern = "*nova*"
+mode = "bridge"
+upstream_url = "http://127.0.0.1:11434/v1"
+upstream_model = "qwen3:8b"
+
+[[routes]]
+model_pattern = "*"
+mode = "mock"
+mock_reply = "Hello from converse-local mock backend."

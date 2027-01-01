@@ -1,0 +1,86 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "converse-local"
+version = "0.3.3"
+description = "Local AWS Bedrock Converse, ConverseStream, ApplyGuardrail, and CountTokens emulator with Ollama/OpenAI bridge, prompt-cache drift auditor, VCR cassettes, and mid-stream fault injection."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+authors = [{ name = "gorbenborgen-maker" }]
+keywords = [
+    "aws",
+    "bedrock",
+    "converse",
+    "guardrails",
+    "boto3",
+    "llm",
+    "ollama",
+    "testing",
+    "chaos",
+    "vcr",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "starlette>=0.36",
+    "uvicorn>=0.27",
+    "httpx>=0.23",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "boto3>=1.35",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+converse-local = "converse_local.cli:main"
+
+[project.entry-points.pytest11]
+converse_local = "converse_local.pytest_plugin"
+
+[project.urls]
+Homepage = "https://github.com/gorbenborgen-maker/converse-local"
+Repository = "https://github.com/gorbenborgen-maker/converse-local"
+Issues = "https://github.com/gorbenborgen-maker/converse-local/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/converse_local"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/examples",
+    "/Dockerfile",
+    "/LICENSE",
+    "/NOTICE",
+    "/README.md",
+    "/converse-local.example.toml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
