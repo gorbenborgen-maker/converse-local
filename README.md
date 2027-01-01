@@ -1,9 +1,11 @@
 # converse-local
 
-[[https://github.com/gorbenborgen-maker/converse-local/actions/workflows/ci.yml/badge.svg]](https://github.com/gorbenborgen-maker/converse-local/actions/workflows/ci.yml)
-[[https://img.shields.io/pypi/v/converse-local]](https://pypi.org/project/converse-local/)
-[[https://img.shields.io/pypi/pyversions/converse-local]](https://pypi.org/project/converse-local/)
-[[https://img.shields.io/badge/License-Apache_2.0-blue.svg]](https://github.com/gorbenborgen-maker/converse-local/blob/main/LICENSE)
+<p>
+  <a href="https://github.com/gorbenborgen-maker/converse-local/actions/workflows/ci.yml"><img src="https://github.com/gorbenborgen-maker/converse-local/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/converse-local/"><img src="https://img.shields.io/pypi/v/converse-local" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/converse-local/"><img src="https://img.shields.io/pypi/pyversions/converse-local" alt="Python"></a>
+  <a href="https://github.com/gorbenborgen-maker/converse-local/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"></a>
+</p>
 
 Local AWS Bedrock `Converse`, `ConverseStream`, `ApplyGuardrail`, and `CountTokens` emulator with an Ollama/OpenAI bridge, prompt-cache prefix drift auditor, VCR cassette replayer, and mid-stream fault-injection harness.
 
