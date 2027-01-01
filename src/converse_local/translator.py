@@ -376,7 +376,13 @@ def openai_to_bedrock_response(
 
     content_blocks: list[dict[str, Any]] = []
 
-    reasoning = str(message.get("reasoning_content") or "")
+    reasoning_val = message.get("reasoning_content")
+    if not isinstance(reasoning_val, str) or not reasoning_val.strip():
+        alt_reasoning = message.get("reasoning")
+        reasoning_val = (
+            alt_reasoning if isinstance(alt_reasoning, str) and alt_reasoning.strip() else ""
+        )
+    reasoning = reasoning_val
     raw_text = str(message.get("content") or "")
     if not reasoning and "<think>" in raw_text:
         reasoning, raw_text = _split_think_tags(raw_text)
@@ -613,9 +619,13 @@ async def iter_openai_sse_to_bedrock_events(
         delta = choice.get("delta") or {}
 
         reasoning_delta = delta.get("reasoning_content")
+        if not isinstance(reasoning_delta, str) or not reasoning_delta:
+            alt_reasoning_delta = delta.get("reasoning")
+            reasoning_delta = alt_reasoning_delta if isinstance(alt_reasoning_delta, str) else ""
         if reasoning_delta:
-            saw_explicit_reasoning = True
-            for ev in _emit_reasoning_piece(str(reasoning_delta)):
+            if reasoning_delta.strip():
+                saw_explicit_reasoning = True
+            for ev in _emit_reasoning_piece(reasoning_delta):
                 yield ev
 
         text_delta = delta.get("content")

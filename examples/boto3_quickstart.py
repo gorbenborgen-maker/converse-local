@@ -12,11 +12,21 @@ def main() -> None:
     os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 
     client = boto3.client("bedrock-runtime")
-    resp = client.converse(
-        modelId="us.anthropic.claude-sonnet-4-20250514-v1:0",
-        messages=[{"role": "user", "content": [{"text": "Say hello in one sentence."}]}],
-    )
-    print(resp["output"]["message"]["content"][0]["text"])
+    try:
+        resp = client.converse(
+            modelId="us.anthropic.claude-sonnet-4-20250514-v1:0",
+            messages=[{"role": "user", "content": [{"text": "Say hello in one sentence."}]}],
+        )
+    finally:
+        client.close()
+
+    for block in resp["output"]["message"]["content"]:
+        if "reasoningContent" in block:
+            rtext = (block["reasoningContent"].get("reasoningText") or {}).get("text", "")
+            if rtext.strip():
+                print(f"[thinking] {rtext.strip()}\n")
+        elif "text" in block:
+            print(block["text"])
 
 
 if __name__ == "__main__":
