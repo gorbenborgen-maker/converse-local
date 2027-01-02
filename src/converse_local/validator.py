@@ -44,6 +44,29 @@ class ValidationResult:
     cache_points: int = 0
 
 
+def _check_json_depth(text: str, max_depth: int = 128) -> None:
+    """Reject deeply nested JSON deterministically across all Python versions and OSes."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in ("{", "["):
+            depth += 1
+            if depth > max_depth:
+                raise ValueError(f"JSON nesting depth exceeds maximum of {max_depth}.")
+        elif ch in ("}", "]"):
+            depth -= 1
+
+
 def estimate_tokens(obj: Any) -> int:
     """Rough deterministic token estimator (~4 chars/token) for offline checks and CountTokens."""
     if obj is None:
@@ -250,6 +273,7 @@ def _validate_output_config(
         raw_schema = js.get("schema")
         if isinstance(raw_schema, str):
             try:
+                _check_json_depth(raw_schema)
                 parsed_schema = json.loads(
                     raw_schema,
                     parse_constant=lambda tok: (_ for _ in ()).throw(
