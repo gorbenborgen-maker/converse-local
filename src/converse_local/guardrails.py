@@ -18,10 +18,12 @@ _BACKREFERENCE_RE = re.compile(r"(?<!\\)(?:\\\\)*(?:\\[1-9]|\(\?P=)")
 
 
 def _has_redos_quantifier(pattern: str) -> bool:
-    """Detect nested quantifiers or quantified alternations (e.g. (a+)+, ((a+))+, (a|aa)+)."""
+    """Detect nested quantifiers, quantified alternations, and polynomial ReDoS chains."""
     # Stack entries: [has_inner_quantifier_or_alternation]
     stack: list[bool] = []
     in_char_class = False
+    class_start = -1
+    unbounded_quantifiers = 0
     i = 0
     n = len(pattern)
     while i < n:
@@ -30,13 +32,25 @@ def _has_redos_quantifier(pattern: str) -> bool:
             i += 2
             continue
         if in_char_class:
-            if ch == "]":
+            # Leading ']' right after '[' or '[^' is a literal in Python re
+            if ch == "]" and not (
+                i == class_start + 1
+                or (i == class_start + 2 and pattern[class_start + 1] == "^")
+            ):
                 in_char_class = False
             i += 1
             continue
         if ch == "[":
             in_char_class = True
+            class_start = i
             i += 1
+            continue
+        if ch == "(" and pattern[i : i + 3] == "(?#":
+            # Skip inline regex comment (?#...) so ')' inside comment does not corrupt stack
+            end_comment = pattern.find(")", i + 3)
+            if end_comment == -1:
+                break
+            i = end_comment + 1
             continue
         if ch == "(":
             stack.append(False)
@@ -51,8 +65,23 @@ def _has_redos_quantifier(pattern: str) -> bool:
                 stack[-1] = True
             i += 1
             continue
-        if stack and (ch in ("+", "*", "|") or (ch == "{" and bool(_OUTER_QUANTIFIER_RE.match(pattern[i:])))):
+        if ch in ("+", "*"):
+            unbounded_quantifiers += 1
+            if unbounded_quantifiers >= 3:
+                return True
+            if stack:
+                stack[-1] = True
+        elif ch == "|" and stack:
             stack[-1] = True
+        elif ch == "{":
+            m_q = _OUTER_QUANTIFIER_RE.match(pattern[i:])
+            if m_q:
+                if "," in m_q.group(0) and m_q.group(0).endswith(",}"):
+                    unbounded_quantifiers += 1
+                    if unbounded_quantifiers >= 3:
+                        return True
+                if stack:
+                    stack[-1] = True
         i += 1
     return False
 
@@ -204,24 +233,29 @@ def extract_texts_from_apply_request(payload: dict[str, Any]) -> list[str]:
     return texts
 
 
-def _iter_scan_windows(text: str, *, chunk_size: int = _MAX_SCAN_CHARS, overlap: int = 1024) -> list[str]:
+def _iter_scan_windows(
+    text: str, *, chunk_size: int = _MAX_SCAN_CHARS, overlap: int = 1024
+):
     if len(text) <= chunk_size:
-        return [text]
+        yield text
+        return
     step = max(1, chunk_size - overlap)
-    return [text[start : start + chunk_size] for start in range(0, len(text), step)]
+    for start in range(0, len(text), step):
+        yield text[start : start + chunk_size]
 
 
 def evaluate_guardrail(texts: list[str], policy: GuardrailPolicy) -> GuardrailEvaluation:
     """Evaluate texts deterministically against a local GuardrailPolicy across full text."""
     combined = "\n".join(texts)
-    windows = _iter_scan_windows(combined)
+    max_term_len = max((len(t) for t in policy.blocked_terms if t), default=0)
+    dyn_overlap = min(_MAX_SCAN_CHARS // 2, max(1024, max_term_len))
     matches: list[dict[str, Any]] = []
 
     for term in policy.blocked_terms:
         if not term:
             continue
         t_low = term.lower()
-        if any(t_low in w.lower() for w in windows):
+        if any(t_low in w.lower() for w in _iter_scan_windows(combined, overlap=dyn_overlap)):
             matches.append({"kind": "word", "name": "blocked_term", "match": term})
 
     compiled = (
@@ -230,7 +264,7 @@ def evaluate_guardrail(texts: list[str], policy: GuardrailPolicy) -> GuardrailEv
         else [_compile_safe_pattern(p) for p in policy.blocked_patterns]
     )
     for idx, regex in enumerate(compiled):
-        for w in windows:
+        for w in _iter_scan_windows(combined):
             m = regex.search(w)
             if m:
                 matches.append({"kind": "regex", "name": f"pattern_{idx}", "match": m.group(0)})
@@ -238,7 +272,7 @@ def evaluate_guardrail(texts: list[str], policy: GuardrailPolicy) -> GuardrailEv
 
     if policy.block_pii:
         for pii_name, regex in DEFAULT_PII_PATTERNS.items():
-            for w in windows:
+            for w in _iter_scan_windows(combined):
                 m = regex.search(w)
                 if m:
                     matches.append({"kind": "pii", "name": pii_name, "match": m.group(0)})

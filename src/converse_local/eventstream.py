@@ -27,6 +27,9 @@ from typing import Any
 CONTENT_TYPE_EVENTSTREAM = "application/vnd.amazon.eventstream"
 HEADER_TYPE_STRING = 7
 MIN_FRAME_LEN = 16  # 12-byte prelude + 4-byte message CRC
+MAX_HEADERS_LEN = 128 * 1024  # 128 KiB AWS EventStream headers limit
+MAX_FRAME_LEN = 16 * 1024 * 1024  # 16 MiB AWS EventStream frame limit
+MAX_DECODE_FRAMES = 100_000
 
 
 class EventStreamError(ValueError):
@@ -69,7 +72,12 @@ def _crc32(data: bytes) -> int:
 def encode_headers(headers: dict[str, str]) -> bytes:
     """Encode string headers according to the AWS EventStream binary spec."""
     parts: list[bytes] = []
+    total_len = 0
     for name, value in headers.items():
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise EventStreamError(
+                f"Header names and values must be strings, got ({type(name).__name__}, {type(value).__name__})."
+            )
         name_bytes = name.encode("utf-8")
         value_bytes = value.encode("utf-8")
         if len(name_bytes) == 0:
@@ -78,6 +86,12 @@ def encode_headers(headers: dict[str, str]) -> bytes:
             raise EventStreamError(f"Header name too long ({len(name_bytes)} bytes): {name!r}")
         if len(value_bytes) > 65535:
             raise EventStreamError(f"Header value too long ({len(value_bytes)} bytes) for {name!r}")
+        entry_len = 1 + len(name_bytes) + 3 + len(value_bytes)
+        total_len += entry_len
+        if total_len > MAX_HEADERS_LEN:
+            raise EventStreamError(
+                f"Encoded headers length {total_len} exceeds maximum of {MAX_HEADERS_LEN} bytes."
+            )
         parts.append(struct.pack("!B", len(name_bytes)))
         parts.append(name_bytes)
         parts.append(struct.pack("!BH", HEADER_TYPE_STRING, len(value_bytes)))
@@ -87,12 +101,16 @@ def encode_headers(headers: dict[str, str]) -> bytes:
 
 def encode_frame(headers: dict[str, str], payload: bytes) -> bytes:
     """Encode a single AWS binary event-stream frame with prelude and message CRCs."""
+    if not isinstance(payload, (bytes, bytearray)):
+        raise EventStreamError(f"Payload must be bytes, got {type(payload).__name__}.")
     headers_bytes = encode_headers(headers)
     total_len = 12 + len(headers_bytes) + len(payload) + 4
+    if total_len > MAX_FRAME_LEN:
+        raise EventStreamError(f"Frame total_len={total_len} exceeds uint32 maximum ({MAX_FRAME_LEN}).")
     prelude_without_crc = struct.pack("!II", total_len, len(headers_bytes))
     prelude_crc = _crc32(prelude_without_crc)
     prelude = prelude_without_crc + struct.pack("!I", prelude_crc)
-    body = prelude + headers_bytes + payload
+    body = prelude + headers_bytes + bytes(payload)
     message_crc = _crc32(body)
     return body + struct.pack("!I", message_crc)
 
@@ -119,13 +137,15 @@ def encode_exception(exception_type: str, message: str) -> bytes:
     return encode_frame(headers, payload_bytes)
 
 
-def decode_frames(data: bytes) -> list[EventStreamFrame]:
+def decode_frames(data: bytes, *, max_frames: int = MAX_DECODE_FRAMES) -> list[EventStreamFrame]:
     """Decode one or more concatenated AWS binary event-stream frames with CRC verification."""
     frames: list[EventStreamFrame] = []
     offset = 0
     length = len(data)
 
     while offset < length:
+        if len(frames) >= max_frames:
+            raise EventStreamError(f"Frame count exceeds maximum of {max_frames}")
         if length - offset < MIN_FRAME_LEN:
             raise EventStreamError(f"Truncated frame at offset {offset}: {length - offset} bytes left")
 
@@ -142,7 +162,16 @@ def decode_frames(data: bytes) -> list[EventStreamFrame]:
                 f"expected {expected_prelude_crc:#010x}, got {actual_prelude_crc:#010x}"
             )
 
+        if headers_len > MAX_HEADERS_LEN:
+            raise EventStreamError(
+                f"headers_len={headers_len} exceeds maximum of {MAX_HEADERS_LEN} bytes."
+            )
         frame_end = offset + total_len
+        headers_start = offset + 12
+        headers_end = headers_start + headers_len
+        if headers_end > frame_end - 4:
+            raise EventStreamError(f"headers_len={headers_len} exceeds frame payload boundary")
+
         expected_msg_crc = struct.unpack_from("!I", data, frame_end - 4)[0]
         actual_msg_crc = _crc32(data[offset : frame_end - 4])
         if actual_msg_crc != expected_msg_crc:
@@ -150,11 +179,6 @@ def decode_frames(data: bytes) -> list[EventStreamFrame]:
                 f"Message CRC mismatch at offset {offset}: "
                 f"expected {expected_msg_crc:#010x}, got {actual_msg_crc:#010x}"
             )
-
-        headers_start = offset + 12
-        headers_end = headers_start + headers_len
-        if headers_end > frame_end - 4:
-            raise EventStreamError(f"headers_len={headers_len} exceeds frame payload boundary")
 
         headers: dict[str, str] = {}
         pos = headers_start
@@ -195,6 +219,8 @@ def decode_frames(data: bytes) -> list[EventStreamFrame]:
             except UnicodeDecodeError as exc:
                 raise EventStreamError(f"Invalid UTF-8 in header value for {name!r}: {exc}") from exc
             pos += value_len
+            if name in headers:
+                raise EventStreamError(f"Duplicate header name {name!r} in event-stream frame.")
             headers[name] = value
 
         payload = data[headers_end : frame_end - 4]

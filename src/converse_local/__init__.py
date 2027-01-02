@@ -1,7 +1,12 @@
 """converse-local: local AWS Bedrock Converse & ConverseStream emulator."""
 
 from .cache_audit import CacheAuditor, CacheTurnOutcome
-from .cassette import CassetteCorruptError, CassetteMissError, CassetteStore
+from .cassette import (
+    CassetteCorruptError,
+    CassetteMissError,
+    CassetteStore,
+    rechunk_stream_events,
+)
 from .chaos import ChaosController
 from .config import ChaosRule, RouteConfig, ServerConfig, load_config
 from .eventstream import (
@@ -18,7 +23,7 @@ from .pytest_plugin import ConverseLocalServer
 from .server import create_app
 from .validator import BedrockValidationError, validate_converse_request
 
-__version__ = "0.3.6"
+__version__ = "0.3.7"
 
 __all__ = [
     "BedrockValidationError",
@@ -45,5 +50,6 @@ __all__ = [
     "encode_frame",
     "evaluate_guardrail",
     "load_config",
+    "rechunk_stream_events",
     "validate_converse_request",
 ]

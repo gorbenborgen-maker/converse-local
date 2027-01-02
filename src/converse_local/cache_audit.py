@@ -132,6 +132,8 @@ class CacheAuditor:
                 model_seen.move_to_end(prefix_hash)
                 self._hits += 1
                 self._total_read_tokens += prefix_tokens
+                if warnings:
+                    self._warnings.extend(warnings)
                 return CacheTurnOutcome(
                     cache_read_tokens=prefix_tokens,
                     cache_write_tokens=0,

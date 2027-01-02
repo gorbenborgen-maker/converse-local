@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import socket
 import threading
 import time
@@ -10,6 +11,7 @@ from typing import Any
 import httpx
 import uvicorn
 
+from .chaos import MAX_LATENCY_MS
 from .config import ChaosRule, ErrorCasing, RouteConfig, ServerConfig
 from .guardrails import GuardrailPolicy
 from .server import create_app
@@ -26,9 +28,22 @@ class ConverseLocalServer:
 
     def __init__(self, config: ServerConfig | None = None) -> None:
         self.port = _find_free_port()
-        self.config = config or ServerConfig(host="127.0.0.1", port=self.port)
-        self.config.host = "127.0.0.1"
-        self.config.port = self.port
+        if config is None:
+            self.config = ServerConfig(host="127.0.0.1", port=self.port)
+        else:
+            self.config = dataclasses.replace(
+                config,
+                host="127.0.0.1",
+                port=self.port,
+                routes=[dataclasses.replace(r, mock_tool_calls=list(r.mock_tool_calls)) for r in config.routes],
+                chaos_rules=[dataclasses.replace(r) for r in config.chaos_rules],
+                guardrail_policy=GuardrailPolicy(
+                    blocked_terms=list(config.guardrail_policy.blocked_terms),
+                    blocked_patterns=list(config.guardrail_policy.blocked_patterns),
+                    block_pii=config.guardrail_policy.block_pii,
+                    blocked_message=config.guardrail_policy.blocked_message,
+                ),
+            )
         self.app = create_app(self.config)
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
@@ -73,6 +88,12 @@ class ConverseLocalServer:
         latency_ms: int = 0,
     ) -> None:
         """Schedule a deterministic HTTP or mid-stream fault for subsequent requests."""
+        if after_chunks is not None and after_chunks < 0:
+            raise ValueError(f"after_chunks must be >= 0, got {after_chunks}.")
+        if hits is not None and hits < 1:
+            raise ValueError(f"hits must be >= 1, got {hits}.")
+        if latency_ms < 0 or latency_ms > MAX_LATENCY_MS:
+            raise ValueError(f"latency_ms must be between 0 and {MAX_LATENCY_MS}, got {latency_ms}.")
         self.app.state.chaos.add(
             ChaosRule(
                 error_type=error_type,
@@ -88,6 +109,18 @@ class ConverseLocalServer:
     def clear_errors(self) -> None:
         self.app.state.chaos.clear()
 
+    def set_replay_boundaries(
+        self,
+        *,
+        chunk_size: int | None = None,
+        split_offsets: tuple[int, ...] | list[int] | None = (),
+    ) -> None:
+        """Configure deterministic stream boundary re-splitting for replayed toolUse deltas."""
+        self.config.set_replay_boundaries(
+            chunk_size=chunk_size,
+            split_offsets=split_offsets,
+        )
+
     def set_mock_response(
         self, reply: str, *, tool_calls: list[dict[str, Any]] | None = None
     ) -> None:
@@ -101,6 +134,8 @@ class ConverseLocalServer:
         ]
 
     def start(self) -> ConverseLocalServer:
+        if self._thread is not None and self._thread.is_alive():
+            return self
         uv_config = uvicorn.Config(
             self.app,
             host="127.0.0.1",
@@ -132,6 +167,8 @@ class ConverseLocalServer:
             self._server.should_exit = True
         if self._thread is not None:
             self._thread.join(timeout=3.0)
+        self._server = None
+        self._thread = None
 
     def __enter__(self) -> ConverseLocalServer:  # noqa: PYI034
         return self.start()

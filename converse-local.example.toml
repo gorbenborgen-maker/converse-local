@@ -7,6 +7,9 @@ error_casing = "camel" # "camel" reproduces real Bedrock mid-stream throttlingEx
 # Optional cassette recording/replay for zero-cost deterministic CI
 # cassette_dir = "./cassettes"
 # cassette_mode = "replay" # off | record | replay | auto
+# Optional v0.3.7 replay-time toolUse.input boundary re-chunking (specify one, not both)
+# replay_chunk_size = 4
+# replay_split_offsets = [2, 7, 15]
 
 [guardrail]
 blocked_terms = ["drop table", "internal-secret"]

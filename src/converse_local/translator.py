@@ -12,6 +12,10 @@ from typing import Any
 
 
 def _safe_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, float) and not val.is_integer():
+        return default
     try:
         return int(val)
     except (ValueError, TypeError):
@@ -145,16 +149,23 @@ def _parse_json_dict(raw: Any) -> dict[str, Any]:
         if not stripped:
             return {}
         try:
-            parsed = json.loads(stripped)
+            parsed = json.loads(
+                stripped,
+                parse_constant=lambda tok: (_ for _ in ()).throw(
+                    ValueError(f"Non-standard JSON constant: {tok!r}")
+                ),
+            )
             if isinstance(parsed, dict):
                 return parsed
             return {"value": parsed}
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return {"_raw": raw}
     return {"value": raw}
 
 
-def _map_finish_reason(reason: str | None) -> str:
+def _map_finish_reason(reason: Any) -> str:
+    if not isinstance(reason, str) or not reason:
+        return "end_turn"
     mapping = {
         "stop": "end_turn",
         "tool_calls": "tool_use",
@@ -162,7 +173,7 @@ def _map_finish_reason(reason: str | None) -> str:
         "length": "max_tokens",
         "content_filter": "content_filtered",
     }
-    return mapping.get(reason or "stop", "end_turn")
+    return mapping.get(reason, "end_turn")
 
 
 def bedrock_to_openai_request(
@@ -287,10 +298,15 @@ def bedrock_to_openai_request(
                 parsed_schema: dict[str, Any] | None = None
                 if isinstance(raw_schema, str):
                     try:
-                        decoded = json.loads(raw_schema)
+                        decoded = json.loads(
+                            raw_schema,
+                            parse_constant=lambda tok: (_ for _ in ()).throw(
+                                ValueError(f"Non-standard JSON constant: {tok!r}")
+                            ),
+                        )
                         if isinstance(decoded, dict):
                             parsed_schema = decoded
-                    except json.JSONDecodeError:
+                    except (json.JSONDecodeError, ValueError, RecursionError):
                         parsed_schema = None
                 elif isinstance(raw_schema, dict):
                     parsed_schema = raw_schema
@@ -370,9 +386,13 @@ def openai_to_bedrock_response(
     cache_write_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Translate an OpenAI /v1/chat/completions JSON response into a Bedrock Converse response."""
-    choices = openai_resp.get("choices") or [{}]
-    first = choices[0]
-    message = first.get("message") or {}
+    if not isinstance(openai_resp, dict):
+        openai_resp = {}
+    raw_choices = openai_resp.get("choices")
+    choices = raw_choices if isinstance(raw_choices, list) else []
+    first = choices[0] if choices and isinstance(choices[0], dict) else {}
+    raw_message = first.get("message")
+    message = raw_message if isinstance(raw_message, dict) else {}
 
     content_blocks: list[dict[str, Any]] = []
 
@@ -402,8 +422,12 @@ def openai_to_bedrock_response(
     if raw_text:
         content_blocks.append({"text": raw_text})
 
-    for tc in message.get("tool_calls") or []:
-        func = tc.get("function") or {}
+    raw_tcs = message.get("tool_calls")
+    for tc in raw_tcs if isinstance(raw_tcs, list) else []:
+        if not isinstance(tc, dict):
+            continue
+        raw_func = tc.get("function")
+        func = raw_func if isinstance(raw_func, dict) else {}
         content_blocks.append(
             {
                 "toolUse": {
@@ -417,7 +441,9 @@ def openai_to_bedrock_response(
     if not content_blocks:
         content_blocks.append({"text": ""})
 
-    raw_usage = openai_resp.get("usage") or {}
+    raw_usage = openai_resp.get("usage")
+    if not isinstance(raw_usage, dict):
+        raw_usage = {}
     in_tok = _safe_int(raw_usage.get("prompt_tokens"), 0)
     out_tok = _safe_int(raw_usage.get("completion_tokens"), 0)
 
@@ -461,7 +487,9 @@ async def iter_openai_sse_to_bedrock_events(
     reasoning_pending_ws: list[str] = []
     text_block_index: int | None = None
     tool_block_indices: dict[int, int] = {}
+    tool_block_ids: dict[int, str] = {}
     pending_tools: dict[int, dict[str, Any]] = {}
+    next_synthetic_tc_idx = 0
     open_blocks: set[int] = set()
 
     stop_reason = "end_turn"
@@ -514,7 +542,9 @@ async def iter_openai_sse_to_bedrock_events(
         emitted.extend(_close_text_if_open())
         b_idx = next_block_index
         next_block_index += 1
+        tool_id = str(pending["id"] or f"tooluse_{uuid.uuid4().hex[:12]}")
         tool_block_indices[tc_idx] = b_idx
+        tool_block_ids[tc_idx] = tool_id
         open_blocks.add(b_idx)
         emitted.append(
             (
@@ -523,9 +553,7 @@ async def iter_openai_sse_to_bedrock_events(
                     "contentBlockIndex": b_idx,
                     "start": {
                         "toolUse": {
-                            "toolUseId": str(
-                                pending["id"] or f"tooluse_{uuid.uuid4().hex[:12]}"
-                            ),
+                            "toolUseId": tool_id,
                             "name": str(pending["name"] or ""),
                         }
                     },
@@ -601,29 +629,48 @@ async def iter_openai_sse_to_bedrock_events(
         if data_str == "[DONE]":
             break
         try:
-            chunk = json.loads(data_str)
-        except json.JSONDecodeError:
+            chunk = json.loads(
+                data_str,
+                parse_constant=lambda tok: (_ for _ in ()).throw(
+                    ValueError(f"Non-standard JSON constant: {tok!r}")
+                ),
+            )
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            continue
+        if not isinstance(chunk, dict):
             continue
 
         if isinstance(chunk.get("usage"), dict):
             prompt_tokens = _safe_int(chunk["usage"].get("prompt_tokens"), prompt_tokens)
             completion_tokens = _safe_int(chunk["usage"].get("completion_tokens"), completion_tokens)
 
-        choices = chunk.get("choices") or []
-        if not choices:
+        choices = chunk.get("choices")
+        if not isinstance(choices, list) or not choices:
             continue
         choice = choices[0]
+        if not isinstance(choice, dict):
+            continue
         if choice.get("finish_reason"):
             stop_reason = _map_finish_reason(choice["finish_reason"])
 
-        delta = choice.get("delta") or {}
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            delta = {}
 
         reasoning_delta = delta.get("reasoning_content")
         if not isinstance(reasoning_delta, str) or not reasoning_delta:
             alt_reasoning_delta = delta.get("reasoning")
             reasoning_delta = alt_reasoning_delta if isinstance(alt_reasoning_delta, str) else ""
         if reasoning_delta:
-            if reasoning_delta.strip():
+            if reasoning_delta.strip() and not saw_explicit_reasoning:
+                # Flush any buffered partial <think> prefix before switching to explicit reasoning
+                for is_r, piece in think_splitter.feed("", final=True):
+                    if is_r:
+                        for ev in _emit_reasoning_piece(piece):
+                            yield ev
+                    elif piece:
+                        for ev in _emit_text_piece(piece):
+                            yield ev
                 saw_explicit_reasoning = True
             for ev in _emit_reasoning_piece(reasoning_delta):
                 yield ev
@@ -644,21 +691,33 @@ async def iter_openai_sse_to_bedrock_events(
                         for ev in _emit_text_piece(piece):
                             yield ev
 
-        for tc_delta in delta.get("tool_calls") or []:
-            tc_idx = _safe_int(tc_delta.get("index"), 0)
-            func = tc_delta.get("function") or {}
+        raw_tool_calls = delta.get("tool_calls")
+        if not isinstance(raw_tool_calls, list):
+            raw_tool_calls = []
+        for fallback_idx, tc_delta in enumerate(raw_tool_calls):
+            if not isinstance(tc_delta, dict):
+                continue
+            raw_idx = tc_delta.get("index")
+            if raw_idx is None:
+                tc_id_cand = str(tc_delta["id"]) if tc_delta.get("id") else None
+                if (
+                    tc_id_cand
+                    and fallback_idx in tool_block_ids
+                    and tool_block_ids[fallback_idx] != tc_id_cand
+                ):
+                    while next_synthetic_tc_idx in tool_block_indices or next_synthetic_tc_idx in pending_tools:
+                        next_synthetic_tc_idx += 1
+                    tc_idx = next_synthetic_tc_idx
+                else:
+                    tc_idx = fallback_idx
+            else:
+                tc_idx = _safe_int(raw_idx, fallback_idx)
+            func = tc_delta.get("function")
+            if not isinstance(func, dict):
+                func = {}
             arg_chunk = func.get("arguments")
 
             if tc_idx not in tool_block_indices:
-                # Only auto-flush earlier pending tools that already have both id and name
-                for prev_idx in sorted(
-                    k
-                    for k, v in pending_tools.items()
-                    if k != tc_idx and v["id"] and v["name"]
-                ):
-                    for ev in _flush_pending_tool(prev_idx):
-                        yield ev
-
                 entry = pending_tools.setdefault(tc_idx, {"id": None, "name": None, "args": []})
                 if tc_delta.get("id"):
                     entry["id"] = str(tc_delta["id"])
@@ -687,6 +746,8 @@ async def iter_openai_sse_to_bedrock_events(
                 for ev in _emit_reasoning_piece(piece):
                     yield ev
             elif piece:
+                if reasoning_acc and text_block_index is None:
+                    piece = piece.lstrip("\n")
                 for ev in _emit_text_piece(piece):
                     yield ev
 
@@ -699,6 +760,11 @@ async def iter_openai_sse_to_bedrock_events(
 
     for b_idx in sorted(open_blocks):
         yield ("contentBlockStop", {"contentBlockIndex": b_idx})
+
+    if next_block_index == 0:
+        yield ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": ""}})
+        yield ("contentBlockStop", {"contentBlockIndex": 0})
+        next_block_index = 1
 
     if tool_block_indices and stop_reason == "end_turn":
         stop_reason = "tool_use"

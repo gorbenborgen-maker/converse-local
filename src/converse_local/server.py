@@ -21,7 +21,13 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from .cache_audit import CacheAuditor
-from .cassette import CassetteMissError, CassetteStore, scrub_headers
+from .cassette import (
+    CassetteMissError,
+    CassetteStore,
+    rechunk_stream_events,
+    scrub_headers,
+    validate_replay_boundaries,
+)
 from .chaos import ChaosController, format_error_type, make_http_error_response
 from .config import RouteConfig, ServerConfig
 from .eventstream import CONTENT_TYPE_EVENTSTREAM, encode_event, encode_exception
@@ -70,22 +76,47 @@ def _parse_ip_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
         return None
 
 
+_BLOCKED_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog"})
+_BLOCKED_METADATA_IPS = frozenset(
+    {
+        ipaddress.ip_address("fd00:ec2::254"),
+        ipaddress.ip_address("100.100.100.200"),
+    }
+)
+
+
 def _normalize_upstream_url(base_url: str) -> str:
     parsed = urlparse(base_url)
+    if (
+        "@" in parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError("Upstream URL must not contain embedded credentials.")
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError(
-            f"Upstream URL must use http:// or https:// with a valid hostname, got {base_url!r}."
+            "Upstream URL must use http:// or https:// with a valid hostname."
         )
-    if parsed.username or parsed.password:
-        raise ValueError("Upstream URL must not contain embedded credentials.")
     if parsed.query or parsed.fragment or "?" in base_url or "#" in base_url:
         raise ValueError("Upstream URL must not contain query parameters or fragments.")
+    norm_host = parsed.hostname.strip().lower().rstrip(".")
+    if norm_host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError(
+            f"Upstream URL cannot target cloud metadata host {parsed.hostname!r}."
+        )
     addr = _parse_ip_address(parsed.hostname)
     if addr is not None:
         mapped = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) else None
-        if addr.is_link_local or (mapped is not None and mapped.is_link_local):
+        if (
+            addr.is_link_local
+            or addr in _BLOCKED_METADATA_IPS
+            or (
+                mapped is not None
+                and (mapped.is_link_local or mapped in _BLOCKED_METADATA_IPS)
+            )
+        ):
             raise ValueError(
-                f"Upstream URL cannot target link-local address {parsed.hostname!r}."
+                f"Upstream URL cannot target link-local or metadata address {parsed.hostname!r}."
             )
     clean = base_url.rstrip("/")
     if clean.endswith("/chat/completions"):
@@ -104,10 +135,15 @@ def _is_local_url(url: str) -> bool:
     addr = _parse_ip_address(host)
     if addr is None:
         return False
-    if addr.is_loopback or addr.is_unspecified:
+    if addr in _BLOCKED_METADATA_IPS or addr.is_link_local:
+        return False
+    if addr.is_loopback or addr.is_unspecified or addr.is_private:
         return True
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        return addr.ipv4_mapped.is_loopback or addr.ipv4_mapped.is_unspecified
+        m = addr.ipv4_mapped
+        if m in _BLOCKED_METADATA_IPS or m.is_link_local:
+            return False
+        return m.is_loopback or m.is_unspecified or m.is_private
     return False
 
 
@@ -125,14 +161,18 @@ async def _read_bounded_error_text(
     return buf.decode("utf-8", errors="replace")[:300]
 
 
+MAX_STREAM_RECORDED_EVENTS = 100_000
+MAX_STREAM_GUARD_CHARS = 2 * 1024 * 1024
+
+
 async def _read_bounded_body(
     resp: httpx.Response, max_bytes: int = MAX_REQUEST_BODY_BYTES
 ) -> bytes:
     buf = bytearray()
     async for chunk in resp.aiter_bytes():
-        buf.extend(chunk)
-        if len(buf) > max_bytes:
+        if len(buf) + len(chunk) > max_bytes:
             raise ValueError(f"Upstream response body exceeds maximum size of {max_bytes} bytes.")
+        buf.extend(chunk)
     return bytes(buf)
 
 
@@ -141,6 +181,17 @@ async def _iter_bounded_sse_lines(
 ) -> AsyncIterator[str]:
     buf = bytearray()
     async for chunk in resp.aiter_bytes():
+        if len(buf) + len(chunk) > max_line_bytes * 2:
+            # Check if even the first line in this combined buffer exceeds max_line_bytes
+            nl_in_chunk = chunk.find(b"\n")
+            if nl_in_chunk == -1 and len(buf) + len(chunk) > max_line_bytes:
+                raise ValueError(
+                    f"Upstream SSE line exceeds maximum size of {max_line_bytes} bytes."
+                )
+            if nl_in_chunk != -1 and len(buf) + nl_in_chunk > max_line_bytes:
+                raise ValueError(
+                    f"Upstream SSE line exceeds maximum size of {max_line_bytes} bytes."
+                )
         buf.extend(chunk)
         while True:
             nl = buf.find(b"\n")
@@ -204,13 +255,15 @@ def _extract_delta_guard_text(delta_obj: dict[str, Any]) -> str:
 def create_app(config: ServerConfig | None = None) -> Starlette:
     """Create the Starlette ASGI app for converse-local."""
     cfg = config or ServerConfig()
+    validate_replay_boundaries(
+        chunk_size=cfg.replay_chunk_size,
+        split_offsets=cfg.replay_split_offsets,
+    )
     chaos = ChaosController(cfg.chaos_rules)
     cache_auditor = CacheAuditor()
-    cassette_store = (
-        CassetteStore(cfg.cassette_dir)
-        if cfg.cassette_dir is not None and cfg.cassette_mode != "off"
-        else None
-    )
+    if cfg.cassette_mode != "off" and cfg.cassette_dir is None:
+        raise ValueError(f"cassette_dir is required when cassette_mode={cfg.cassette_mode!r}.")
+    cassette_store = CassetteStore(cfg.cassette_dir) if cfg.cassette_mode != "off" and cfg.cassette_dir is not None else None
     state_lock = threading.Lock()
     captured_requests: deque[dict[str, Any]] = deque(maxlen=max(0, cfg.max_captured_requests))
     validation_warnings: deque[str] = deque(maxlen=200)
@@ -243,6 +296,18 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         )
 
     async def _parse_json_body(request: Request) -> dict[str, Any] | JSONResponse:
+        origin = request.headers.get("origin")
+        if origin:
+            origin_host = (urlparse(origin).hostname or "").strip().lower().rstrip(".")
+            req_host = (urlparse(f"//{request.headers.get('host', '')}").hostname or "").strip().lower().rstrip(".")
+            if origin_host not in ("localhost", "127.0.0.1", "::1") and (
+                not req_host or origin_host != req_host
+            ):
+                return make_http_error_response(
+                    "AccessDeniedException",
+                    "Cross-origin browser requests are not allowed.",
+                    status_code=403,
+                )
         cl_header = request.headers.get("content-length")
         if cl_header is not None:
             try:
@@ -250,7 +315,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             except ValueError:
                 return make_http_error_response(
                     "ValidationException",
-                    f"Invalid Content-Length header: {cl_header!r}.",
+                    "Invalid Content-Length header.",
                     status_code=400,
                 )
             if cl_val < 0:
@@ -268,13 +333,13 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         buf = bytearray()
         async for chunk in request.stream():
-            buf.extend(chunk)
-            if len(buf) > MAX_REQUEST_BODY_BYTES:
+            if len(buf) + len(chunk) > MAX_REQUEST_BODY_BYTES:
                 return make_http_error_response(
                     "ValidationException",
                     f"Request body exceeds maximum size of {MAX_REQUEST_BODY_BYTES} bytes.",
                     status_code=413,
                 )
+            buf.extend(chunk)
 
         try:
             body = json.loads(buf.decode("utf-8"), parse_constant=_reject_json_constant)
@@ -417,35 +482,46 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         # 4. Cassette lookup (replay / auto)
         if cassette_store is not None and cfg.cassette_mode in ("replay", "auto"):
+            raw_entry = None
             if cfg.cassette_mode == "replay":
                 try:
-                    entry = cassette_store.get_or_raise_diff("converse", model_id, payload)
+                    raw_entry = cassette_store.get_or_raise_diff("converse", model_id, payload)
                 except CassetteMissError as exc:
                     return make_http_error_response(
                         "ResourceNotFoundException", str(exc), status_code=404
                     )
-                return JSONResponse(entry.response)
-            existing = cassette_store.get("converse", model_id, payload)
-            if existing is not None:
-                return JSONResponse(existing.response)
+            else:
+                raw_entry = cassette_store.get("converse", model_id, payload)
+            if raw_entry is not None:
+                if not isinstance(raw_entry.response, dict):
+                    return make_http_error_response(
+                        "InternalServerException",
+                        "Corrupt cassette entry: converse response must be a JSON object.",
+                        status_code=500,
+                    )
+                return JSONResponse(raw_entry.response)
 
-        # 5. Multi-turn prompt-cache audit
+        # 5. Resolve route and validate upstream URL BEFORE mutating prompt-cache metrics
+        route: RouteConfig = cfg.resolve_route(model_id)
+        target_url: str | None = None
+        if route.mode == "bridge" and route.upstream_url:
+            try:
+                target_url = _normalize_upstream_url(route.upstream_url)
+            except ValueError as exc:
+                return make_http_error_response("ValidationException", str(exc), status_code=400)
+
+        # 6. Multi-turn prompt-cache audit
         cache_out = cache_auditor.evaluate(model_id, payload)
         cache_read = cache_out.cache_read_tokens if val_res.cache_points > 0 else None
         cache_write = cache_out.cache_write_tokens if val_res.cache_points > 0 else None
 
-        # 6. Route execution (bridge or mock)
-        route: RouteConfig = cfg.resolve_route(model_id)
-        if route.mode == "bridge" and route.upstream_url:
+        # 7. Route execution (bridge or mock)
+        if route.mode == "bridge" and target_url is not None:
             upstream_model = route.upstream_model or model_id
             oai_body = bedrock_to_openai_request(payload, upstream_model=upstream_model, stream=False)
             headers = {"Content-Type": "application/json"}
             if route.upstream_api_key:
                 headers["Authorization"] = f"Bearer {route.upstream_api_key}"
-            try:
-                target_url = _normalize_upstream_url(route.upstream_url)
-            except ValueError as exc:
-                return make_http_error_response("ValidationException", str(exc), status_code=400)
             t0 = time.monotonic()
             try:
                 async with (
@@ -468,7 +544,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             except httpx.HTTPError as exc:
                 return make_http_error_response(
                     "ServiceUnavailableException",
-                    f"Upstream connection error: {exc}",
+                    f"Upstream connection error ({type(exc).__name__}).",
                     status_code=503,
                 )
             except ValueError as exc:
@@ -478,11 +554,19 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     status_code=424,
                 )
             try:
-                upstream_json = json.loads(raw_body.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError) as exc:
+                upstream_json = json.loads(
+                    raw_body.decode("utf-8"), parse_constant=_reject_json_constant
+                )
+            except (ValueError, UnicodeDecodeError, RecursionError) as exc:
                 return make_http_error_response(
                     "ModelErrorException",
                     f"Upstream returned invalid JSON: {exc}",
+                    status_code=424,
+                )
+            if not isinstance(upstream_json, dict):
+                return make_http_error_response(
+                    "ModelErrorException",
+                    "Upstream returned non-object JSON.",
                     status_code=424,
                 )
             bedrock_resp = openai_to_bedrock_response(
@@ -589,18 +673,51 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         # 4. Cassette replay check BEFORE consuming mid-stream chaos rules
         replayed_events: list[tuple[str, dict[str, Any]]] | None = None
         if cassette_store is not None and cfg.cassette_mode in ("replay", "auto"):
+            raw_entry = None
             if cfg.cassette_mode == "replay":
                 try:
-                    entry = cassette_store.get_or_raise_diff("converse-stream", model_id, payload)
+                    raw_entry = cassette_store.get_or_raise_diff("converse-stream", model_id, payload)
                 except CassetteMissError as exc:
                     return make_http_error_response(
                         "ResourceNotFoundException", str(exc), status_code=404
                     )
-                replayed_events = [(ev[0], ev[1]) for ev in entry.response]
             else:
-                existing = cassette_store.get("converse-stream", model_id, payload)
-                if existing is not None:
-                    replayed_events = [(ev[0], ev[1]) for ev in existing.response]
+                raw_entry = cassette_store.get("converse-stream", model_id, payload)
+            if raw_entry is not None:
+                if not isinstance(raw_entry.response, list) or any(
+                    not isinstance(ev, (list, tuple))
+                    or len(ev) != 2
+                    or not isinstance(ev[0], str)
+                    or not isinstance(ev[1], dict)
+                    for ev in raw_entry.response
+                ):
+                    return make_http_error_response(
+                        "InternalServerException",
+                        "Corrupt cassette entry: converse-stream response must be a list of [event_type, payload] pairs.",
+                        status_code=500,
+                    )
+                replayed_events = [(ev[0], ev[1]) for ev in raw_entry.response]
+        if replayed_events is not None:
+            snap_chunk_size, snap_split_offsets = cfg.get_replay_boundaries()
+            if snap_chunk_size is not None or snap_split_offsets:
+                try:
+                    replayed_events = rechunk_stream_events(
+                        replayed_events,
+                        chunk_size=snap_chunk_size,
+                        split_offsets=snap_split_offsets,
+                    )
+                except ValueError as exc:
+                    return make_http_error_response("ValidationException", str(exc), status_code=400)
+
+        route: RouteConfig = cfg.resolve_route(model_id)
+
+        # Validate upstream URL BEFORE mutating prompt-cache metrics or consuming chaos rules
+        target_url: str | None = None
+        if replayed_events is None and route.mode == "bridge" and route.upstream_url:
+            try:
+                target_url = _normalize_upstream_url(route.upstream_url)
+            except ValueError as exc:
+                return make_http_error_response("ValidationException", str(exc), status_code=400)
 
         # 5. Multi-turn prompt-cache audit (skipped on cassette replay, matching handle_converse)
         cache_read: int | None = None
@@ -611,15 +728,6 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             cache_write = cache_out.cache_write_tokens if val_res.cache_points > 0 else None
 
         mid_err = chaos.next_mid_stream_error()
-        route: RouteConfig = cfg.resolve_route(model_id)
-
-        # Validate upstream URL before streaming begins
-        target_url: str | None = None
-        if replayed_events is None and route.mode == "bridge" and route.upstream_url:
-            try:
-                target_url = _normalize_upstream_url(route.upstream_url)
-            except ValueError as exc:
-                return make_http_error_response("ValidationException", str(exc), status_code=400)
 
         async def _event_source() -> AsyncIterator[tuple[str, dict[str, Any]]]:
             if replayed_events is not None:
@@ -685,7 +793,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                             "type": format_error_type(
                                 "ServiceUnavailableException", cfg.error_casing
                             ),
-                            "message": f"Upstream connection error: {exc}",
+                            "message": f"Upstream connection error ({type(exc).__name__}).",
                         },
                     )
                 return
@@ -725,11 +833,33 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             interrupted = False
 
             # Mid-stream output guardrail state
-            acc_output_text: list[str] = []
-            sync_buf: list[tuple[str, dict[str, Any]]] = []
-            buffering_block_idx: int | None = None
+            acc_output_blocks: dict[int, list[str]] = {}
+            acc_output_chars = 0
+            max_term_len = max((len(t) for t in cfg.guardrail_policy.blocked_terms if t), default=0)
+            guard_tail_len = min(MAX_STREAM_GUARD_CHARS, max(2048, max_term_len))
+            sync_tails: dict[int, str] = {}
+            sync_bufs: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+            sync_buf_total = 0
+            async_tail = ""
+            async_last_block_idx: int | None = None
             open_block_idx: int | None = None
             max_block_idx = -1
+            recording_overflow = False
+
+            def _record_event_if_enabled(ev_t: str, ev_p: dict[str, Any]) -> None:
+                nonlocal recording_overflow
+                if not should_record or recording_overflow:
+                    return
+                if len(recorded) < MAX_STREAM_RECORDED_EVENTS:
+                    recorded.append([ev_t, ev_p])
+                else:
+                    recording_overflow = True
+                    _record_warnings(
+                        [
+                            f"Cassette recording skipped for {model_id!r}: "
+                            f"exceeded MAX_STREAM_RECORDED_EVENTS ({MAX_STREAM_RECORDED_EVENTS})."
+                        ]
+                    )
 
             def _emit_guardrail_intervention(
                 gr_eval_obj: Any, *, close_idx: int | None, next_idx: int
@@ -793,54 +923,79 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
                 # Track block indices for output guardrail handling
                 b_idx = event_payload.get("contentBlockIndex")
-                if isinstance(b_idx, int) and b_idx > max_block_idx:
+                valid_b_idx = isinstance(b_idx, int) and not isinstance(b_idx, bool)
+                if valid_b_idx and b_idx > max_block_idx:
                     max_block_idx = b_idx
 
                 if out_guard_enabled and out_guard_mode == "sync":
-                    # Buffer content blocks until contentBlockStop so unsafe text/reasoning/toolUse is never flushed
-                    if (
-                        event_type == "contentBlockStart"
-                        and isinstance(b_idx, int)
-                        and buffering_block_idx is None
-                    ):
-                        buffering_block_idx = b_idx
-                        sync_buf = [(event_type, event_payload)]
-                        continue
-
-                    if event_type == "contentBlockDelta" and isinstance(b_idx, int):
-                        delta_obj = event_payload.get("delta") or {}
-                        guard_piece = _extract_delta_guard_text(delta_obj)
-                        if buffering_block_idx is None and guard_piece:
-                            buffering_block_idx = b_idx
-                            sync_buf = []
-                        if b_idx == buffering_block_idx:
-                            if guard_piece:
-                                acc_output_text.append(guard_piece)
-                            sync_buf.append((event_type, event_payload))
-                            continue
-
-                    if (
-                        buffering_block_idx is not None
-                        and b_idx == buffering_block_idx
-                        and event_type == "contentBlockStop"
-                    ):
-                        sync_buf.append((event_type, event_payload))
-                        gr_out = evaluate_guardrail(
-                            ["".join(acc_output_text)], cfg.guardrail_policy
-                        )
-                        if gr_out.intervened:
-                            for frame in _emit_guardrail_intervention(
-                                gr_out, close_idx=None, next_idx=buffering_block_idx
-                            ):
-                                yield frame
-                            sync_buf = []
-                            buffering_block_idx = None
+                    # Buffer every content block independently until its contentBlockStop
+                    if event_type == "contentBlockStart" and valid_b_idx:
+                        if sync_buf_total >= MAX_STREAM_RECORDED_EVENTS:
+                            yield encode_exception(
+                                format_error_type("ModelStreamErrorException", cfg.error_casing),
+                                f"Sync output guardrail buffer exceeded {MAX_STREAM_RECORDED_EVENTS} events.",
+                            )
                             interrupted = True
                             break
-                        for buf_t, buf_p in sync_buf:
+                        sync_bufs.setdefault(b_idx, []).append((event_type, event_payload))
+                        sync_buf_total += 1
+                        continue
+
+                    if event_type == "contentBlockDelta" and valid_b_idx:
+                        delta_obj = event_payload.get("delta") or {}
+                        guard_piece = _extract_delta_guard_text(delta_obj)
+                        if sync_buf_total >= MAX_STREAM_RECORDED_EVENTS:
+                            yield encode_exception(
+                                format_error_type("ModelStreamErrorException", cfg.error_casing),
+                                f"Sync output guardrail buffer exceeded {MAX_STREAM_RECORDED_EVENTS} events.",
+                            )
+                            interrupted = True
+                            break
+                        if guard_piece:
+                            if acc_output_chars < MAX_STREAM_GUARD_CHARS:
+                                remaining_guard = MAX_STREAM_GUARD_CHARS - acc_output_chars
+                                clipped = guard_piece[:remaining_guard]
+                                acc_output_blocks.setdefault(b_idx, []).append(clipped)
+                                acc_output_chars += len(clipped)
+                                sync_tails[b_idx] = (sync_tails.get(b_idx, "") + guard_piece)[
+                                    -guard_tail_len:
+                                ]
+                            else:
+                                # Past 2 MiB cap: continue sliding-window scanning so unsafe content cannot slip through
+                                scan_win = sync_tails.get(b_idx, "") + guard_piece
+                                gr_overflow = evaluate_guardrail([scan_win], cfg.guardrail_policy)
+                                sync_tails[b_idx] = scan_win[-guard_tail_len:]
+                                if gr_overflow.intervened:
+                                    for frame in _emit_guardrail_intervention(
+                                        gr_overflow, close_idx=None, next_idx=b_idx
+                                    ):
+                                        yield frame
+                                    sync_bufs.clear()
+                                    interrupted = True
+                                    break
+                        sync_bufs.setdefault(b_idx, []).append((event_type, event_payload))
+                        sync_buf_total += 1
+                        continue
+
+                    if event_type == "contentBlockStop" and valid_b_idx and b_idx in sync_bufs:
+                        block_events = sync_bufs.pop(b_idx)
+                        sync_buf_total -= len(block_events)
+                        block_events.append((event_type, event_payload))
+                        block_texts = [
+                            "".join(parts) for _, parts in sorted(acc_output_blocks.items())
+                        ]
+                        gr_out = evaluate_guardrail(block_texts, cfg.guardrail_policy)
+                        if gr_out.intervened:
+                            for frame in _emit_guardrail_intervention(
+                                gr_out, close_idx=None, next_idx=b_idx
+                            ):
+                                yield frame
+                            sync_bufs.clear()
+                            interrupted = True
+                            break
+                        for buf_t, buf_p in block_events:
                             yield encode_event(buf_t, buf_p)
-                            if should_record:
-                                recorded.append([buf_t, buf_p])
+                            _record_event_if_enabled(buf_t, buf_p)
                             if buf_t == "contentBlockDelta":
                                 delta_count += 1
                                 if (
@@ -857,22 +1012,17 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                                     )
                                     interrupted = True
                                     break
-                        sync_buf = []
-                        buffering_block_idx = None
                         if interrupted:
                             break
                         continue
 
-                if event_type in ("contentBlockStart", "contentBlockDelta") and isinstance(
-                    b_idx, int
-                ):
+                if event_type in ("contentBlockStart", "contentBlockDelta") and valid_b_idx:
                     open_block_idx = b_idx
                 elif event_type == "contentBlockStop" and b_idx == open_block_idx:
                     open_block_idx = None
 
                 yield encode_event(event_type, event_payload)
-                if should_record:
-                    recorded.append([event_type, event_payload])
+                _record_event_if_enabled(event_type, event_payload)
 
                 if (
                     out_guard_enabled
@@ -882,10 +1032,19 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     delta_obj = event_payload.get("delta") or {}
                     guard_piece = _extract_delta_guard_text(delta_obj)
                     if guard_piece:
-                        acc_output_text.append(guard_piece)
-                        gr_out = evaluate_guardrail(
-                            ["".join(acc_output_text)], cfg.guardrail_policy
+                        # Incremental sliding window with block-boundary separator
+                        sep = (
+                            "\n"
+                            if async_last_block_idx is not None
+                            and valid_b_idx
+                            and b_idx != async_last_block_idx
+                            else ""
                         )
+                        if valid_b_idx:
+                            async_last_block_idx = b_idx
+                        scan_window = async_tail + sep + guard_piece
+                        gr_out = evaluate_guardrail([scan_window], cfg.guardrail_policy)
+                        async_tail = scan_window[-guard_tail_len:]
                         if gr_out.intervened:
                             for frame in _emit_guardrail_intervention(
                                 gr_out, close_idx=open_block_idx, next_idx=max_block_idx + 1
@@ -910,36 +1069,38 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                         break
 
             # Flush or block any remaining sync-buffered deltas if upstream truncated before contentBlockStop
-            if not interrupted and sync_buf:
-                gr_out = evaluate_guardrail(["".join(acc_output_text)], cfg.guardrail_policy)
+            if not interrupted and sync_bufs:
+                block_texts = ["".join(parts) for _, parts in sorted(acc_output_blocks.items())]
+                gr_out = evaluate_guardrail(block_texts, cfg.guardrail_policy)
                 if gr_out.intervened:
-                    next_idx = buffering_block_idx if buffering_block_idx is not None else max_block_idx + 1
+                    next_idx = min(sync_bufs.keys()) if sync_bufs else max_block_idx + 1
                     for frame in _emit_guardrail_intervention(
                         gr_out, close_idx=None, next_idx=next_idx
                     ):
                         yield frame
                     interrupted = True
                 else:
-                    for buf_t, buf_p in sync_buf:
-                        yield encode_event(buf_t, buf_p)
-                        if should_record:
-                            recorded.append([buf_t, buf_p])
-                        if buf_t == "contentBlockDelta":
-                            delta_count += 1
-                            if (
-                                mid_err is not None
-                                and mid_err.after_chunks is not None
-                                and mid_err.after_chunks > 0
-                                and delta_count >= mid_err.after_chunks
-                            ):
-                                exc_name = format_error_type(mid_err.error_type, mid_err.casing)
-                                yield await _emit_mid_exception(
-                                    f"Injected mid-stream {exc_name} after {delta_count} chunks."
-                                )
-                                interrupted = True
-                                break
-                sync_buf = []
-                buffering_block_idx = None
+                    for rem_idx in sorted(sync_bufs):
+                        for buf_t, buf_p in sync_bufs[rem_idx]:
+                            yield encode_event(buf_t, buf_p)
+                            _record_event_if_enabled(buf_t, buf_p)
+                            if buf_t == "contentBlockDelta":
+                                delta_count += 1
+                                if (
+                                    mid_err is not None
+                                    and mid_err.after_chunks is not None
+                                    and mid_err.after_chunks > 0
+                                    and delta_count >= mid_err.after_chunks
+                                ):
+                                    exc_name = format_error_type(mid_err.error_type, mid_err.casing)
+                                    yield await _emit_mid_exception(
+                                        f"Injected mid-stream {exc_name} after {delta_count} chunks."
+                                    )
+                                    interrupted = True
+                                    break
+                        if interrupted:
+                            break
+                sync_bufs.clear()
 
             if not interrupted and mid_err is not None and mid_err.after_chunks == 0:
                 exc_name = format_error_type(mid_err.error_type, mid_err.casing)
@@ -948,7 +1109,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 )
                 interrupted = True
 
-            if not interrupted and should_record and cassette_store is not None:
+            if not interrupted and should_record and not recording_overflow and cassette_store is not None:
                 cassette_store.record("converse-stream", model_id, payload, recorded)
 
         return StreamingResponse(_binary_stream(), media_type=CONTENT_TYPE_EVENTSTREAM)

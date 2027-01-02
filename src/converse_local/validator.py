@@ -51,7 +51,10 @@ def estimate_tokens(obj: Any) -> int:
     if isinstance(obj, str):
         text = obj
     else:
-        text = json.dumps(obj, ensure_ascii=False)
+        try:
+            text = json.dumps(obj, ensure_ascii=False)
+        except (RecursionError, ValueError, TypeError):
+            return 1
     return max(1, len(text) // 4) if text else 0
 
 
@@ -247,11 +250,16 @@ def _validate_output_config(
         raw_schema = js.get("schema")
         if isinstance(raw_schema, str):
             try:
-                parsed_schema = json.loads(raw_schema)
-            except json.JSONDecodeError as exc:
+                parsed_schema = json.loads(
+                    raw_schema,
+                    parse_constant=lambda tok: (_ for _ in ()).throw(
+                        ValueError(f"Non-standard JSON constant not allowed: {tok!r}")
+                    ),
+                )
+            except (json.JSONDecodeError, RecursionError, ValueError) as exc:
                 raise BedrockValidationError(
                     f"ValidationException: outputConfig.textFormat.structure.jsonSchema.schema "
-                    f"is not valid JSON: {exc.msg}."
+                    f"is not valid JSON: {exc}."
                 ) from exc
         elif isinstance(raw_schema, dict):
             parsed_schema = raw_schema
@@ -313,7 +321,9 @@ def validate_converse_request(
                 "ValidationException: 'guardrailConfig' must be an object."
             )
         sp_mode = guardrail_cfg.get("streamProcessingMode")
-        if sp_mode is not None and sp_mode not in _VALID_STREAM_PROCESSING_MODES:
+        if sp_mode is not None and (
+            not isinstance(sp_mode, str) or sp_mode not in _VALID_STREAM_PROCESSING_MODES
+        ):
             raise BedrockValidationError(
                 f"ValidationException: guardrailConfig.streamProcessingMode must be one of "
                 f"{sorted(_VALID_STREAM_PROCESSING_MODES)}, got {sp_mode!r}."
@@ -352,7 +362,11 @@ def validate_converse_request(
                     result.warnings.append(msg)
             elif "toolSpec" in tool:
                 spec = tool["toolSpec"]
-                if not isinstance(spec, dict) or not spec.get("name"):
+                if (
+                not isinstance(spec, dict)
+                or not isinstance(spec.get("name"), str)
+                or not spec["name"].strip()
+            ):
                     raise BedrockValidationError(
                         f"ValidationException: toolConfig.tools[{idx}].toolSpec.name is required."
                     )
@@ -484,12 +498,16 @@ def validate_converse_request(
 
             if "toolUse" in block:
                 tu = block["toolUse"]
-                tu_id = tu.get("toolUseId") if isinstance(tu, dict) else None
-                if not tu_id:
+                if not isinstance(tu, dict):
                     raise BedrockValidationError(
-                        f"ValidationException: messages[{m_idx}].content[{c_idx}].toolUse.toolUseId is required."
+                        f"ValidationException: messages[{m_idx}].content[{c_idx}].toolUse must be an object."
                     )
-                tu_id_str = str(tu_id)
+                tu_id = tu.get("toolUseId")
+                if not isinstance(tu_id, str) or not tu_id.strip():
+                    raise BedrockValidationError(
+                        f"ValidationException: messages[{m_idx}].content[{c_idx}].toolUse.toolUseId must be a non-empty string."
+                    )
+                tu_id_str = tu_id
                 if strict:
                     if role != "assistant":
                         raise BedrockValidationError(
@@ -511,9 +529,9 @@ def validate_converse_request(
                         f"ValidationException: messages[{m_idx}].content[{c_idx}].toolResult must be an object."
                     )
                 tr_id = tr.get("toolUseId")
-                if not tr_id:
+                if not isinstance(tr_id, str) or not tr_id.strip():
                     raise BedrockValidationError(
-                        f"ValidationException: messages[{m_idx}].content[{c_idx}].toolResult.toolUseId is required."
+                        f"ValidationException: messages[{m_idx}].content[{c_idx}].toolResult.toolUseId must be a non-empty string."
                     )
                 if "status" in tr and tr["status"] not in ("success", "error"):
                     raise BedrockValidationError(

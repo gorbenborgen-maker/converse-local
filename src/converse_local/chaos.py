@@ -52,6 +52,8 @@ def make_http_error_response(
     status_code: int | None = None,
 ) -> JSONResponse:
     """Return an AWS-formatted JSON error response with x-amzn-errortype header."""
+    if any(ch in error_type for ch in ("\r", "\n", "\x00")):
+        raise ValueError("error_type must not contain CR, LF, or NUL control characters.")
     pascal_type = format_error_type(error_type, "pascal")
     code = status_code or DEFAULT_HTTP_STATUS.get(pascal_type.lower(), 500)
     return JSONResponse(
@@ -102,15 +104,24 @@ def parse_inject_spec(spec: str, default_casing: ErrorCasing = "camel") -> Chaos
         k = k.strip().lower()
         v = v.strip()
         if k in ("after", "after_chunks", "after-chunks"):
-            after_chunks = int(v)
+            try:
+                after_chunks = int(v)
+            except ValueError as exc:
+                raise ValueError(f"Invalid integer for after_chunks: {v!r}.") from exc
             if after_chunks < 0:
                 raise ValueError(f"after_chunks must be >= 0, got {after_chunks}.")
         elif k in ("hits", "count", "times"):
-            remaining_hits = int(v)
+            try:
+                remaining_hits = int(v)
+            except ValueError as exc:
+                raise ValueError(f"Invalid integer for remaining_hits: {v!r}.") from exc
             if remaining_hits < 1:
                 raise ValueError(f"remaining_hits must be >= 1, got {remaining_hits}.")
         elif k in ("latency", "latency_ms"):
-            latency_ms = int(v.removesuffix("ms"))
+            try:
+                latency_ms = int(v.removesuffix("ms"))
+            except ValueError as exc:
+                raise ValueError(f"Invalid integer for latency_ms: {v!r}.") from exc
             if latency_ms < 0 or latency_ms > MAX_LATENCY_MS:
                 raise ValueError(
                     f"latency_ms must be between 0 and {MAX_LATENCY_MS}, got {latency_ms}."

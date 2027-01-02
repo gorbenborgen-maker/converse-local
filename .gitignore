@@ -13,3 +13,4 @@ cassettes/
 .coverage
 htmlcov/
 *.jsonl.tmp
+converse-local.toml
