@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from ._json_safe import safe_json_loads
 from .cache_audit import CacheAuditor
 from .cassette import (
     CassetteMissError,
@@ -55,29 +56,6 @@ logger = logging.getLogger("converse_local.server")
 MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024  # 16 MB
 MAX_SSE_LINE_BYTES = 1024 * 1024  # 1 MB per upstream SSE line
 MAX_UPSTREAM_ERR_BYTES = 4096
-
-
-def _check_json_depth(text: str, max_depth: int = 128) -> None:
-    """Reject deeply nested JSON deterministically across all Python versions and OSes."""
-    depth = 0
-    in_string = False
-    escaped = False
-    for ch in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-        elif ch in ("{", "["):
-            depth += 1
-            if depth > max_depth:
-                raise ValueError(f"JSON nesting depth exceeds maximum of {max_depth}.")
-        elif ch in ("}", "]"):
-            depth -= 1
 
 
 def _reject_json_constant(value: str) -> Any:
@@ -365,7 +343,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             buf.extend(chunk)
 
         try:
-            body = json.loads(buf.decode("utf-8"), parse_constant=_reject_json_constant)
+            body = safe_json_loads(buf.decode("utf-8"))
         except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             return make_http_error_response(
                 "ValidationException", f"Invalid JSON request body: {exc}", status_code=400
@@ -577,9 +555,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     status_code=424,
                 )
             try:
-                raw_text = raw_body.decode("utf-8")
-                _check_json_depth(raw_text)
-                upstream_json = json.loads(raw_text, parse_constant=_reject_json_constant)
+                upstream_json = safe_json_loads(raw_body.decode("utf-8"))
             except (ValueError, UnicodeDecodeError, RecursionError) as exc:
                 return make_http_error_response(
                     "ModelErrorException",

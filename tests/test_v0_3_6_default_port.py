@@ -12,8 +12,8 @@ from converse_local.config import ServerConfig, load_config
 
 
 class TestDefaultPort8788(unittest.TestCase):
-    def test_version_is_0_3_7(self) -> None:
-        self.assertEqual(converse_local.__version__, "0.3.7")
+    def test_version_is_0_3_8(self) -> None:
+        self.assertEqual(converse_local.__version__, "0.3.8")
 
     def test_config_default_port_is_8788(self) -> None:
         cfg = ServerConfig()

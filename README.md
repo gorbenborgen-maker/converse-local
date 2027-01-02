@@ -104,6 +104,8 @@ srv.set_replay_boundaries(split_offsets=[2, 7])  # exact character offsets
 srv.set_replay_boundaries()                      # reset to original recorded boundaries
 ```
 
+A ready-to-replay escape-boundary fixture splitting `\"`, `\n`, `\uXXXX`, and `\\` right after the backslash ships at `examples/fixtures/escape_boundary/converse_cassettes.jsonl`.
+
 In `converse-local.toml`, set either `replay_chunk_size = 4` (integer `>= 1`) or `replay_split_offsets = [2, 7, 15]` (list of integers `>= 1`), not both. Re-chunking applies exclusively to contiguous `toolUse.input` deltas sharing the same `contentBlockIndex` (text and reasoning deltas are untouched), preserving a single `contentBlockStart`/`contentBlockStop` invocation and exact character-for-character JSON equality.
 
 ## What `--strict-aws` catches locally
@@ -113,6 +115,11 @@ In `converse-local.toml`, set either `replay_chunk_size = 4` (integer `>= 1`) or
 - Catches unpaired `toolResult.toolUseId` references before hitting AWS.
 - Warns when `guardrailConfig` is attached to multi-turn history without selective `guardContent` blocks.
 - Handles full URL-encoded Application Inference Profile ARNs (`arn:aws:bedrock:.../...`).
+
+## What's New in v0.3.8
+
+- **Standalone JSON Escape-Boundary Streaming Fixture (`examples/fixtures/escape_boundary/converse_cassettes.jsonl`):** Ships a ready-to-replay `ConverseStream` tool-call cassette whose `contentBlockDelta` (`toolUse.input`) frames split right after the backslash `\` across `\"`, `\n`, `\u003c`, mid-`\u00e9`, and `\\`, plus regression tests covering direct replay, exact `--replay-split-offsets`, 1-char `--replay-chunk-size 1`, and UTF-16 surrogate-pair escapes.
+- **Test Compatibility Fix:** Fixed `upstream_model` keyword argument in `tests/test_v0_3_7_stage3_security.py`.
 
 ## What's New in v0.3.7
 
@@ -166,10 +173,10 @@ prefixbrace audit cassettes/ --format sarif -o prefixbrace.sarif
 | Project | Latest | Port / Mode | Role in the Stack |
 | :--- | :---: | :---: | :--- |
 | **[CallBrace](https://github.com/gorbenborgen-maker/callbrace)** | `v2.4.8` | `:8787` | OpenAI/Anthropic/Responses tool-call repair proxy, MCP schema diet & loop guard |
-| **[converse-local](https://github.com/gorbenborgen-maker/converse-local)** *(this repo)* | `v0.3.7` | `:8788` | Local AWS Bedrock Converse / ConverseStream emulator, guardrails & VCR cassettes |
+| **[converse-local](https://github.com/gorbenborgen-maker/converse-local)** *(this repo)* | `v0.3.8` | `:8788` | Local AWS Bedrock Converse / ConverseStream emulator, guardrails & VCR cassettes |
 | **[prefixbrace](https://github.com/gorbenborgen-maker/prefixbrace)** | `v0.3.0` | `:8790 / CLI` | Runtime & CI prompt/KV-cache drift auditor (`PP001`–`PP012`, SARIF/JUnit) |
 | **[ctxhud](https://github.com/gorbenborgen-maker/ctxhud)** | `v0.1.1` | `TUI / CLI` | Live terminal HUD, cache doctor, MCP bloat audit & HTML/SVG flamegraph |
-| **[mcpbrace](https://github.com/gorbenborgen-maker/mcpbrace)** | `v1.0.0` | `stdio / CLI` | Zero-dependency sandbox, schema lockfile & policy firewall for local MCP servers |
+| **[mcpbrace](https://github.com/gorbenborgen-maker/mcpbrace)** | `v1.0.2` | `stdio / CLI` | Zero-dependency sandbox, schema lockfile & policy firewall for local MCP servers |
 | **[quantbrace](https://github.com/gorbenborgen-maker/quantbrace)** | `v1.0.0` | `CLI / CI` | Zero-dependency GGUF inspector & quantization-drift CI gate (JSON/tool/KL) |
 | **[sigdiff](https://github.com/gorbenborgen-maker/sigdiff)** | `v1.0.0` | `CLI / CI` | Zero-dependency statistical CI regression gate (Wilson CI, McNemar, Bootstrap, SPRT) |
 

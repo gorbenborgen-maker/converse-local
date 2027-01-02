@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from converse_local._json_safe import safe_json_loads
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows
@@ -307,7 +309,7 @@ def _parse_jsonl_entries(path: Path) -> dict[str, CassetteEntry]:
             if not line:
                 continue
             try:
-                raw = json.loads(line, parse_constant=_reject_json_constant)
+                raw = safe_json_loads(line)
             except (json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise CassetteCorruptError(
                     f"Corrupt cassette JSONL in {path} line {line_no}: {exc}"

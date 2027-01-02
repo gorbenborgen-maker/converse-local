@@ -23,7 +23,7 @@ from .pytest_plugin import ConverseLocalServer
 from .server import create_app
 from .validator import BedrockValidationError, validate_converse_request
 
-__version__ = "0.3.7"
+__version__ = "0.3.8"
 
 __all__ = [
     "BedrockValidationError",

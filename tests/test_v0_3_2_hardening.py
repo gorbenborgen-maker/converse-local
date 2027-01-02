@@ -57,7 +57,7 @@ async def _collect_sse(lines: list[str]) -> list[tuple[str, dict]]:
 
 class TestV032Hardening(unittest.TestCase):
     def test_public_exports_and_version(self) -> None:
-        self.assertEqual(converse_local.__version__, "0.3.7")
+        self.assertEqual(converse_local.__version__, "0.3.8")
         for sym in (
             "BedrockValidationError",
             "CassetteCorruptError",

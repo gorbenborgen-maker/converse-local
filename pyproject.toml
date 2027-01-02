@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "converse-local"
-version = "0.3.7"
+version = "0.3.8"
 description = "Local AWS Bedrock Converse, ConverseStream, ApplyGuardrail, and CountTokens emulator with Ollama/OpenAI bridge, prompt-cache drift auditor, VCR cassettes, and mid-stream fault injection."
 readme = "README.md"
 license = "Apache-2.0"

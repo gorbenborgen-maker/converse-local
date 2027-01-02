@@ -10,6 +10,8 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
+from ._json_safe import safe_json_loads
+
 
 def _safe_int(val: Any, default: int = 0) -> int:
     if isinstance(val, bool):
@@ -138,29 +140,6 @@ def _split_think_tags(text: str) -> tuple[str, str]:
     return reasoning, remaining
 
 
-def _check_json_depth(text: str, max_depth: int = 128) -> None:
-    """Reject deeply nested JSON deterministically across all Python versions and OSes."""
-    depth = 0
-    in_string = False
-    escaped = False
-    for ch in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-        elif ch in ("{", "["):
-            depth += 1
-            if depth > max_depth:
-                raise ValueError(f"JSON nesting depth exceeds maximum of {max_depth}.")
-        elif ch in ("}", "]"):
-            depth -= 1
-
-
 def _parse_json_dict(raw: Any) -> dict[str, Any]:
     """Ensure toolUse.input is always a JSON object (dict) for sync Converse responses."""
     if isinstance(raw, dict):
@@ -172,13 +151,7 @@ def _parse_json_dict(raw: Any) -> dict[str, Any]:
         if not stripped:
             return {}
         try:
-            _check_json_depth(stripped)
-            parsed = json.loads(
-                stripped,
-                parse_constant=lambda tok: (_ for _ in ()).throw(
-                    ValueError(f"Non-standard JSON constant: {tok!r}")
-                ),
-            )
+            parsed = safe_json_loads(stripped)
             if isinstance(parsed, dict):
                 return parsed
             return {"value": parsed}
@@ -322,13 +295,7 @@ def bedrock_to_openai_request(
                 parsed_schema: dict[str, Any] | None = None
                 if isinstance(raw_schema, str):
                     try:
-                        _check_json_depth(raw_schema)
-                        decoded = json.loads(
-                            raw_schema,
-                            parse_constant=lambda tok: (_ for _ in ()).throw(
-                                ValueError(f"Non-standard JSON constant: {tok!r}")
-                            ),
-                        )
+                        decoded = safe_json_loads(raw_schema)
                         if isinstance(decoded, dict):
                             parsed_schema = decoded
                     except (json.JSONDecodeError, ValueError, RecursionError):
@@ -654,12 +621,7 @@ async def iter_openai_sse_to_bedrock_events(
         if data_str == "[DONE]":
             break
         try:
-            chunk = json.loads(
-                data_str,
-                parse_constant=lambda tok: (_ for _ in ()).throw(
-                    ValueError(f"Non-standard JSON constant: {tok!r}")
-                ),
-            )
+            chunk = safe_json_loads(data_str)
         except (json.JSONDecodeError, ValueError, RecursionError):
             continue
         if not isinstance(chunk, dict):
