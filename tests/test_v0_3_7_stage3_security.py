@@ -124,7 +124,7 @@ def test_upstream_redirect_not_followed_and_nan_deep_json_rejected() -> None:
                 self.end_headers()
                 self.wfile.write(body)
             elif state["mode"] == "deep":
-                body = (b'{"a":' * 1500) + b"1" + (b"}" * 1500)
+                body = (b'{"a":' * 5000) + b"1" + (b"}" * 5000)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -200,7 +200,7 @@ def test_cassette_unicode_line_sep_integrity_nan_recursion_and_symlink(tmp_path:
     deep_dir = tmp_path / "deep_cassette"
     deep_dir.mkdir()
     (deep_dir / "converse_cassettes.jsonl").write_text(
-        ('{"a":' * 1500) + "1" + ("}" * 1500) + "\n",
+        ('{"a":' * 5000) + "1" + ("}" * 5000) + "\n",
         encoding="utf-8",
     )
     with pytest.raises(CassetteCorruptError):
@@ -254,7 +254,7 @@ def test_guardrail_blocks_polynomial_redos_and_comment_stack_desync() -> None:
 
 
 def test_validator_and_translator_handle_deep_schema_without_recursion_error() -> None:
-    deep_schema = ('{"a":' * 1500) + "1" + ("}" * 1500)
+    deep_schema = ('{"a":' * 5000) + "1" + ("}" * 5000)
     payload = {
         "messages": [{"role": "user", "content": [{"text": "hi"}]}],
         "outputConfig": {
