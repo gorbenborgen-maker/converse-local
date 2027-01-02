@@ -49,7 +49,6 @@ import boto3
 import pytest
 from botocore.exceptions import EventStreamError
 
-
 def test_retry_survives_midstream_camel_throttling(converse_local):
     converse_local.set_mock_response("Recovered stream output after retry.")
     # Inject real AWS camelCase throttlingException after 2 chunks on attempt 1 only
@@ -109,22 +108,52 @@ converse-local serve --cassette-dir ./cassettes --cassette-mode replay
 
 ## What's New in v0.3.6
 
-- **Non-conflicting Default Port (`8788`):** Changed the default bind port from `8787` to `8788` (including `Dockerfile`, `converse-local.example.toml`, and quickstart examples) so `converse-local` runs cleanly alongside `CallBrace` (`:8787`), `prefixprobe` (`:8790`), and local inference backends (`Ollama :11434`, `llama.cpp :8080`, `vLLM :8000`) with zero port collisions.
+- **Non-conflicting Default Port (`8788`):** Changed the default bind port from `8787` to `8788` (including `Dockerfile`, `converse-local.example.toml`, and quickstart examples) so `converse-local` runs cleanly alongside `CallBrace` (`:8787`), `prefixbrace` (`:8790`), and local inference backends (`Ollama :11434`, `llama.cpp :8080`, `vLLM :8000`) with zero port collisions.
 
-## Local-First AI Agent Stack
+## Part of the Local-First AI Agent Stack
 
-Part of the local-first AI agent engineering stack by [gorbenborgen-maker](https://github.com/gorbenborgen-maker) (Apache-2.0, zero telemetry):
-[CallBrace](https://github.com/gorbenborgen-maker/callbrace) (`:8787`) ·
-[converse-local](https://github.com/gorbenborgen-maker/converse-local) (`:8788`) ·
-[prefixprobe](https://github.com/gorbenborgen-maker/prefixprobe) (`:8790`) ·
-[ctxhud](https://github.com/gorbenborgen-maker/ctxhud) (live TUI HUD)
+Built and maintained by **[gorbenborgen-maker](https://github.com/gorbenborgen-maker)** — all 7 tools are **Apache-2.0**, offline-first, zero-telemetry, and verified together in a single Python 3.10–3.13 environment with **zero dependency conflicts**.
+
+<p align="center">
+  <a href="https://github.com/gorbenborgen-maker">
+    <img src="https://raw.githubusercontent.com/gorbenborgen-maker/gorbenborgen-maker/main/stack-architecture.svg" alt="Local-First AI Agent Stack Architecture" width="100%">
+  </a>
+</p>
+
+### Why connect `converse-local` with the rest of the stack?
+
+- **Rock-solid tool calling on small local models:** Point `converse-local` (`:8788`) at `CallBrace` (`:8787`) so malformed local-LLM JSON arguments, stray markdown fences, and runaway tool loops are repaired automatically before reaching your `boto3` client.
+- **Catch Bedrock prompt-cache busts before AWS bills hit:** Place `prefixbrace` (`:8790`) in front of `converse-local` to audit prompt-prefix stability in real time and run `prefixbrace audit` directly on recorded `converse-local` VCR cassettes.
+- **100% air-gapped CI regression gates:** Replay `converse-local` cassettes offline in GitHub Actions, gate pass-rate regressions statistically with `sigdiff`, and validate local GGUF quant upgrades with `quantbrace`.
+
+```bash
+# Install the entire stack in one clean venv (zero dependency conflicts)
+pip install callbrace converse-local prefixbrace ctxhud sigdiff mcpbrace quantbrace
+
+# Full local Bedrock stack with tool-call repair & KV-cache auditing
+callbrace serve --upstream http://127.0.0.1:11434 --port 8787
+converse-local serve --upstream http://127.0.0.1:8787/v1 --port 8788 --cassette-dir cassettes --cassette-mode record
+prefixbrace proxy --upstream http://127.0.0.1:8788 --port 8790 --provider bedrock --trace trace.jsonl
+
+# Audit recorded cassettes offline in CI (SARIF / JUnit)
+prefixbrace audit cassettes/ --format sarif -o prefixbrace.sarif
+```
+
+| Project | Latest | Port / Mode | Role in the Stack |
+| :--- | :---: | :---: | :--- |
+| **[CallBrace](https://github.com/gorbenborgen-maker/callbrace)** | `v2.4.8` | `:8787` | OpenAI/Anthropic/Responses tool-call repair proxy, MCP schema diet & loop guard |
+| **[converse-local](https://github.com/gorbenborgen-maker/converse-local)** *(this repo)* | `v0.3.6` | `:8788` | Local AWS Bedrock Converse / ConverseStream emulator, guardrails & VCR cassettes |
+| **[prefixbrace](https://github.com/gorbenborgen-maker/prefixbrace)** | `v0.3.0` | `:8790 / CLI` | Runtime & CI prompt/KV-cache drift auditor (`PP001`–`PP012`, SARIF/JUnit) |
+| **[ctxhud](https://github.com/gorbenborgen-maker/ctxhud)** | `v0.1.1` | `TUI / CLI` | Live terminal HUD, cache doctor, MCP bloat audit & HTML/SVG flamegraph |
+| **[mcpbrace](https://github.com/gorbenborgen-maker/mcpbrace)** | `v1.0.0` | `stdio / CLI` | Zero-dependency sandbox, schema lockfile & policy firewall for local MCP servers |
+| **[quantbrace](https://github.com/gorbenborgen-maker/quantbrace)** | `v1.0.0` | `CLI / CI` | Zero-dependency GGUF inspector & quantization-drift CI gate (JSON/tool/KL) |
+| **[sigdiff](https://github.com/gorbenborgen-maker/sigdiff)** | `v1.0.0` | `CLI / CI` | Zero-dependency statistical CI regression gate (Wilson CI, McNemar, Bootstrap, SPRT) |
 
 ## License & Author
 
 Apache-2.0. See `LICENSE` and `NOTICE`.
 
 Built and maintained by [gorbenborgen-maker](https://github.com/gorbenborgen-maker).
-
 
 ### What's New in v0.3.0
 - **Native Structured Outputs (`outputConfig.textFormat`) & Strict Tool Use (`toolSpec.strict: true`)**: Recursive `--strict-aws` JSON Schema validator (enforces `additionalProperties: false` on every object and flags unsupported strict keywords) plus automatic translation to OpenAI/Ollama `response_format` (`json_schema`) and `function.strict`.
